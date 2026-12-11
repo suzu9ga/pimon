@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """pimon - btop-like monitor for muse-pi with VideoCore GPU stats. Tokyo Night theme."""
 import os
-if os.environ.get("TERM", "") in ("", "linux"):
+ORIG_TERM = os.environ.get("TERM", "")
+BRAILLE = ORIG_TERM not in ("", "linux")
+if ORIG_TERM in ("", "linux"):
     os.environ["TERM"] = "xterm-256color"  # tty console: need 256 colors
 import curses, time, subprocess, collections, re, ctypes, fcntl, struct
 
 # Tokyo Night palette (256-color approximations)
 C_BG, C_FG, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RED, C_YELLOW, C_DIM, C_BORDER = range(1, 11)
 COLORS = {
-    C_BG: (234, -1), C_FG: (189, -1), C_BLUE: (147, -1), C_CYAN: (123, -1),
-    C_GREEN: (149, -1), C_MAGENTA: (141, -1), C_RED: (210, -1), C_YELLOW: (179, -1),
-    C_DIM: (67, -1), C_BORDER: (67, -1),
+    C_BG: (234, -1), C_FG: (189, -1), C_BLUE: (111, -1), C_CYAN: (117, -1),
+    C_GREEN: (150, -1), C_MAGENTA: (176, -1), C_RED: (196, -1), C_YELLOW: (179, -1),
+    C_DIM: (60, -1), C_BORDER: (59, -1),
 }
 BLOCKS = " ▁▂▃▄▅▆▇█"
 
@@ -150,16 +152,17 @@ def safe_addstr(win, y, x, s, attr=0):
 
 def bar(win, y, x, w, pct, color):
     filled = int(w * min(pct, 100) / 100)
-    safe_addstr(win, y, x, "█" * filled, curses.color_pair(color))
-    safe_addstr(win, y, x + filled, "░" * (w - filled), curses.color_pair(C_DIM))
+    safe_addstr(win, y, x, "━" * filled, curses.color_pair(color))
+    safe_addstr(win, y, x + filled, "─" * (w - filled), curses.color_pair(C_DIM))
 
 def box(win, y, x, h, w, title, color):
-    win.attron(curses.color_pair(C_BORDER))
+    border = C_BORDER
+    win.attron(curses.color_pair(border))
     safe_addstr(win, y, x, "╭" + "─" * (w - 2) + "╮")
     for i in range(1, h - 1):
         safe_addstr(win, y + i, x, "│"); safe_addstr(win, y + i, x + w - 1, "│")
     safe_addstr(win, y + h - 1, x, "╰" + "─" * (w - 2) + "╯")
-    win.attroff(curses.color_pair(C_BORDER))
+    win.attroff(curses.color_pair(border))
     safe_addstr(win, y, x + 2, f" {title} ", curses.color_pair(color) | curses.A_BOLD)
 
 def graph(win, y, x, w, hist, color, rows=1, vmax=100.0):
@@ -237,13 +240,75 @@ def btop_graph(win, y, x, w, hist, height, gradient, vmax=100.0, invert=False):
             ch = TTY_SYMBOLS[result[0] * 5 + result[1]]
             if ch != " ":
                 safe_addstr(win, row, x + cx, ch, curses.color_pair(pair))
+BRAILLE_DOTS = [[0x01,0x08],[0x02,0x10],[0x04,0x20],[0x40,0x80]]
+def _braille_half(win, y, x, w, hist, rows, vmax, gradient, invert):
+    data = [min(100.0, v / vmax * 100) if vmax else 0 for v in hist]
+    if SAMPLE_COUNT[0] % 2 == 1:
+        data = data + [data[-1] if data else 0.0]
+    data = data[-(w * 2):]
+    data = [0.0] * (w * 2 - len(data)) + data
+    steps = GRADIENTS[gradient]
+    total_dots = rows * 4
+    for cx in range(w):
+        vals = (data[cx * 2], data[cx * 2 + 1])
+        heights = [round(v / 100 * total_dots) for v in vals]
+        for r in range(rows):
+            bits = 0
+            for col in range(2):
+                h = heights[col]
+                for d in range(4):
+                    # dot level from center outward
+                    level = (rows - 1 - r) * 4 + (3 - d) if not invert else r * 4 + d
+                    if h > level:
+                        bits |= BRAILLE_DOTS[d][col]
+            if bits:
+                gi = (rows - r) * 20 // rows if not invert else (r + 1) * 20 // rows
+                pair = steps[max(0, min(20, gi))]
+                safe_addstr(win, y + r, x + cx, chr(0x2800 + bits), curses.color_pair(pair))
 def braille_mirror(win, y, x, w, hist, rows, vmax=100.0, hist_down=None, gradient="cpu", gradient_down=None):
     half = rows // 2
-    # center baseline so idle graphs still show a line
-    safe_addstr(win, y + half - 1, x, "_" * w, curses.color_pair(C_DIM))
-    btop_graph(win, y, x, w, hist, half, gradient, vmax=vmax, invert=False)
-    btop_graph(win, y + half, x, w, hist_down if hist_down is not None else hist,
-               rows - half, gradient_down or gradient, vmax=vmax, invert=True)
+    if BRAILLE:
+        if hist_down is None:
+            # single-direction graph growing up from the bottom (btop style)
+            _braille_half(win, y, x, w, hist, rows, vmax, gradient, invert=False)
+            # gray dotted 0% baseline so idle graphs are still visible
+            for cx in range(w):
+                try:
+                    if win.inch(y + rows - 1, x + cx) & 0xFF == 32:
+                        safe_addstr(win, y + rows - 1, x + cx, "⣀", curses.color_pair(C_DIM))
+                except curses.error:
+                    pass
+            return
+        _braille_half(win, y, x, w, hist, half, vmax, gradient, invert=False)
+        _braille_half(win, y + half, x, w, hist_down,
+                      rows - half, vmax, gradient_down or gradient, invert=True)
+        # gray 0 baselines at center for upload (bottom of upper half) and download (top of lower half)
+        for cy, ch in ((y + half - 1, "⣀"), (y + half, "⠉")):
+            for cx in range(w):
+                try:
+                    if win.inch(cy, x + cx) & 0xFF == 32:
+                        safe_addstr(win, cy, x + cx, ch, curses.color_pair(C_DIM))
+                except curses.error:
+                    pass
+    else:
+        if hist_down is None:
+            btop_graph(win, y, x, w, hist, rows, gradient, vmax=vmax, invert=False)
+            for cx in range(w):
+                try:
+                    if win.inch(y + rows - 1, x + cx) & 0xFF == 32:
+                        safe_addstr(win, y + rows - 1, x + cx, "_", curses.color_pair(C_DIM))
+                except curses.error:
+                    pass
+        else:
+            btop_graph(win, y, x, w, hist, half, gradient, vmax=vmax, invert=False)
+            btop_graph(win, y + half, x, w, hist_down, rows - half, gradient_down or gradient, vmax=vmax, invert=True)
+            for cy in (y + half - 1, y + half):
+                for cx in range(w):
+                    try:
+                        if win.inch(cy, x + cx) & 0xFF == 32:
+                            safe_addstr(win, cy, x + cx, "_", curses.color_pair(C_DIM))
+                    except curses.error:
+                        pass
 
 def main(win):
     curses.curs_set(0)
@@ -255,10 +320,11 @@ def main(win):
     GRADIENTS = {}
     pair_id = 20
     for name, (a, b, c) in {
-        "cpu": ((0x00,0xf5,0xd4),(0x00,0xf5,0xd4),(0x00,0xf5,0xd4)),
-        "used": ((0x00,0xf5,0xd4),(0xfe,0xe4,0x40),(0xf1,0x5b,0xb5)),
-        "download": ((0x00,0xf5,0xd4),(0xfe,0xe4,0x40),(0xf1,0x5b,0xb5)),
-        "upload": ((0x00,0xf5,0xd4),(0xfe,0xe4,0x40),(0xf1,0x5b,0xb5)),
+        "cpu": ((0x77,0xca,0x9b),(0xcb,0xc0,0x6c),(0xca,0x7b,0x15)),
+        "used": ((0x9e,0xce,0x6a),(0xe0,0xaf,0x68),(0xf7,0x76,0x8e)),
+        "download": ((0x7d,0xcf,0xff),(0x7a,0xa2,0xf7),(0xbb,0x9a,0xf7)),
+        "upload": ((0xbb,0x9a,0xf7),(0xf7,0x76,0x8e),(0xe0,0xaf,0x68)),
+        "gpu": ((0xbb,0x9a,0xf7),(0xf7,0x76,0x8e),(0xe0,0xaf,0x68)),
     }.items():
         steps = []
         for i in range(21):
@@ -277,11 +343,12 @@ def main(win):
 
     prev_cpu = read_cpu(); prev_net = read_net(); prev_t = time.time()
     perfmon = V3DPerfmon(); prev_perf = perfmon.values(); prev_procs = {}
-    cpu_hist = collections.deque([0]*200, 200)
-    gpu_hist = collections.deque([0]*200, 200)
-    mem_hist = collections.deque([0]*200, 200)
-    down_hist = collections.deque([0]*200, 200)
-    up_hist = collections.deque([0]*200, 200)
+    cpu_hist = collections.deque([0]*600, 600)
+    core_hist = [collections.deque([0]*600, 600) for _ in range(4)]
+    gpu_hist = collections.deque([0]*600, 600)
+    mem_hist = collections.deque([0]*600, 600)
+    down_hist = collections.deque([0]*600, 600)
+    up_hist = collections.deque([0]*600, 600)
     storage = ("-", "-", "-"); storage_t = 0
     gpu_pct = 0.0; net_rate = [0, 0]; proc_rows = []
 
@@ -292,6 +359,8 @@ def main(win):
         cur_cpu = read_cpu(); pcts = cpu_pcts(prev_cpu, cur_cpu); prev_cpu = cur_cpu
         total_pct = pcts[0][1]; cores = pcts[1:]
         cpu_hist.append(total_pct); cpu_hist.append(total_pct); SAMPLE_COUNT[0] += 2
+        for _i, (_n, _pc) in enumerate(cores[:4]):
+            core_hist[_i].append(_pc); core_hist[_i].append(_pc)
         cur_net = read_net()
         net_rate = [(cur_net[i] - prev_net[i]) / dt for i in range(2)]
         prev_net = cur_net
@@ -345,9 +414,23 @@ def main(win):
         braille_mirror(win, 2, 2, W - 24, cpu_hist, rows=8)
         for i, (name, pc) in enumerate(cores[:4]):
             safe_addstr(win, 3 + i * 2, W - 20, f"C{i}", curses.color_pair(C_DIM))
-            bar(win, 3 + i * 2, W - 17, 10, pc, C_CYAN)
+            if BRAILLE:
+                _braille_half(win, 3 + i * 2, W - 17, 10, core_hist[i], 1, 100.0, "cpu", invert=False)
+            else:
+                btop_graph(win, 3 + i * 2, W - 17, 10, core_hist[i], 1, "cpu", vmax=100.0, invert=False)
+            for _cx in range(10):
+                try:
+                    if win.inch(3 + i * 2, W - 17 + _cx) & 0xFF == 32:
+                        safe_addstr(win, 3 + i * 2, W - 17 + _cx, "⣀" if BRAILLE else "_", curses.color_pair(C_DIM))
+                except curses.error:
+                    pass
             safe_addstr(win, 3 + i * 2, W - 6, f"{pc:4.0f}%", curses.color_pair(C_FG))
         safe_addstr(win, 11, 2, " ".join(f"C{i} {pc:.0f}%" for i, (n, pc) in enumerate(cores[:4])), curses.color_pair(C_DIM))
+        try:
+            _st = os.statvfs("/")
+            disk_pct = (_st.f_blocks - _st.f_bfree) / _st.f_blocks * 100
+        except OSError:
+            disk_pct = 0
         # left column: mem / net / storage
         lw2 = W * 42 // 100; rw2 = W - lw2
         y0 = cpu_h; bh = H - y0
@@ -379,12 +462,15 @@ def main(win):
         box(win, y0, lw2, gpu_h, rw2, "gpu VideoCore VI", C_MAGENTA)
         safe_addstr(win, y0 + 1, lw2 + 2, f"GPU {gpu_pct:5.1f}%  core {core_mhz}MHz  v3d {v3d_mhz}MHz  {temp:.1f}°C  throttled {thr}",
                     curses.color_pair(C_FG) | curses.A_BOLD)
-        braille_mirror(win, y0 + 2, lw2 + 2, rw2 - 4, gpu_hist, rows=max(2, (gpu_h - 4) // 2 * 2))
+        braille_mirror(win, y0 + 2, lw2 + 2, rw2 - 4, gpu_hist, rows=max(2, (gpu_h - 4) // 2 * 2), gradient="gpu")
         box(win, y0 + gpu_h, lw2, proc_h, rw2, "proc", C_CYAN)
         safe_addstr(win, y0 + gpu_h + 1, lw2 + 2, f"{'PID':>6} {'CPU%':>6} {'MEM':>9}  NAME", curses.color_pair(C_DIM))
         for i, (pid, comm, cpu, rss) in enumerate(proc_rows[:proc_h - 3]):
-            safe_addstr(win, y0 + gpu_h + 2 + i, lw2 + 2, f"{pid:>6} {cpu:6.1f} {fmt_bytes(rss):>9}  {comm[:40]}",
-                        curses.color_pair(C_FG))
+            cc = C_RED if cpu > 50 else (C_YELLOW if cpu > 10 else C_GREEN)
+            safe_addstr(win, y0 + gpu_h + 2 + i, lw2 + 2, f"{pid:>6} ", curses.color_pair(C_DIM))
+            safe_addstr(win, y0 + gpu_h + 2 + i, lw2 + 9, f"{cpu:6.1f}", curses.color_pair(cc))
+            safe_addstr(win, y0 + gpu_h + 2 + i, lw2 + 15, f" {fmt_bytes(rss):>9}  ", curses.color_pair(C_FG))
+            safe_addstr(win, y0 + gpu_h + 2 + i, lw2 + 27, comm[:40], curses.color_pair(C_CYAN))
         win.refresh()
 
 if __name__ == "__main__":
