@@ -11,7 +11,7 @@ memory, network (up/down graphs + totals since boot), storage
 ## Install
 
 ```bash
-git clone https://github.com/<user>/pimon.git
+git clone https://github.com/suzu9ga/pimon.git
 cd pimon
 ./install.sh
 pimon
