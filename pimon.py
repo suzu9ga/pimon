@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """pimon - btop-like monitor for muse-pi with VideoCore GPU stats. Tokyo Night theme."""
-import curses, os, time, subprocess, collections, re, ctypes, fcntl, struct
+import os
+if os.environ.get("TERM", "") in ("", "linux"):
+    os.environ["TERM"] = "xterm-256color"  # tty console: need 256 colors
+import curses, time, subprocess, collections, re, ctypes, fcntl, struct
 
 # Tokyo Night palette (256-color approximations)
 C_BG, C_FG, C_BLUE, C_CYAN, C_GREEN, C_MAGENTA, C_RED, C_YELLOW, C_DIM, C_BORDER = range(1, 11)
