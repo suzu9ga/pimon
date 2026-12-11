@@ -327,7 +327,7 @@ def main(win):
                     return out.split()[0] if out.split() else "-"
                 except Exception:
                     return "-"
-            storage = (disk, du(os.path.expanduser("~/muse-work")), du(os.path.expanduser("~/agy")))
+            storage = (disk, du(os.path.expanduser("~/Downloads")), "")
 
         win.erase()
         H, W = win.getmaxyx()
@@ -373,7 +373,7 @@ def main(win):
             disk_pct = 0
         bar(win, y0 + mem_h + net_h + 2, 2, lw2 - 12, disk_pct, C_YELLOW)
         safe_addstr(win, y0 + mem_h + net_h + 2, lw2 - 9, f"{disk_pct:5.1f}%", curses.color_pair(C_FG))
-        safe_addstr(win, y0 + mem_h + net_h + 3, 2, f"~/muse-work {storage[1]}   ~/agy {storage[2]}", curses.color_pair(C_FG))
+        safe_addstr(win, y0 + mem_h + net_h + 3, 2, f"~/Downloads {storage[1]}", curses.color_pair(C_FG))
         # right column: gpu (upper) / proc (lower)
         gpu_h = bh // 2; proc_h = bh - gpu_h
         box(win, y0, lw2, gpu_h, rw2, "gpu VideoCore VI", C_MAGENTA)
